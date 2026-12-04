@@ -20,43 +20,60 @@ jobs:
       - name: Get latest Go version
         id: go-version
         run: |
+          set -euo pipefail
+
           # Fetch the latest stable Go version from the official Go website
-          LATEST_GO_VERSION=$(curl -s https://go.dev/VERSION?m=text | head -n 1 | sed 's/go//')
+          GO_VERSION_RESPONSE=$(curl --fail --silent --show-error --location 'https://go.dev/VERSION?m=text')
+          LATEST_GO_RELEASE="${GO_VERSION_RESPONSE%%$'\n'*}"
+          LATEST_GO_RELEASE="${LATEST_GO_RELEASE%$'\r'}"
+          if [[ ! "$LATEST_GO_RELEASE" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::The Go version endpoint returned an unexpected value"
+            exit 1
+          fi
+
+          LATEST_GO_VERSION="${LATEST_GO_RELEASE#go}"
           echo "Latest Go version: $LATEST_GO_VERSION"
-          echo "version=$LATEST_GO_VERSION" >> $GITHUB_OUTPUT
+          printf 'version=%s\n' "$LATEST_GO_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Get current Go version from go.mod
         id: current-version
         run: |
           CURRENT_VERSION=$(grep -E '^go [0-9]+\.[0-9]+(\.[0-9]+)?' go.mod | awk '{print $2}')
+          if [[ ! "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Unexpected Go version in go.mod: $CURRENT_VERSION"
+            exit 1
+          fi
+
           echo "Current Go version: $CURRENT_VERSION"
-          echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+          printf 'version=%s\n' "$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Check if update is needed
         id: check-update
+        env:
+          CURRENT: ${{ steps.current-version.outputs.version }}
+          LATEST: ${{ steps.go-version.outputs.version }}
         run: |
-          LATEST="${{ steps.go-version.outputs.version }}"
-          CURRENT="${{ steps.current-version.outputs.version }}"
-          
           if [ "$LATEST" != "$CURRENT" ]; then
             echo "Update needed from $CURRENT to $LATEST"
-            echo "needed=true" >> $GITHUB_OUTPUT
+            echo "needed=true" >> "$GITHUB_OUTPUT"
           else
             echo "Already on latest version $CURRENT"
-            echo "needed=false" >> $GITHUB_OUTPUT
+            echo "needed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Update go.mod
         if: steps.check-update.outputs.needed == 'true'
+        env:
+          LATEST_VERSION: ${{ steps.go-version.outputs.version }}
         run: |
-          LATEST_VERSION="${{ steps.go-version.outputs.version }}"
           sed -i "s/^go [0-9]\+\.[0-9]\+\(\.[0-9]\+\)\?.*/go $LATEST_VERSION/" go.mod
           echo "Updated go.mod to Go $LATEST_VERSION"
 
       - name: Update Azure Pipelines build.yaml
         if: steps.check-update.outputs.needed == 'true'
+        env:
+          LATEST_VERSION: ${{ steps.go-version.outputs.version }}
         run: |
-          LATEST_VERSION="${{ steps.go-version.outputs.version }}"
           sed -i "s/version: '[0-9]\+\.[0-9]\+\(\.[0-9]\+\)\?'/version: '$LATEST_VERSION'/" .pipelines/build.yaml
           echo "Updated .pipelines/build.yaml to Go $LATEST_VERSION"
 
